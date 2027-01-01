@@ -1,0 +1,313 @@
+diff --git a/Server/System/LockSystem.cs b/Server/System/LockSystem.cs
+index 59999251..fe1e31dc 100644
+--- a/Server/System/LockSystem.cs
++++ b/Server/System/LockSystem.cs
+@@ -28,7 +28,9 @@ public static bool AcquireLock(LockDefinition lockDef, bool force, out bool repe
+                     //So remove the other control locks just for safety...
+                     var controlLocks = LockQuery.GetAllPlayerLocks(lockDef.PlayerName).Where(l => l.Type == LockType.Control);
+                     foreach (var control in controlLocks)
+-                        ReleaseLock(control);
++                        // This server-initiated release must reach every client, including the requester.
++                        // A later explicit release may find no stored lock and cannot notify observers.
++                        LockSystemSender.ReleaseAndSendLockReleaseMessage(null, control);
+                 }
+ 
+                 LockStore.AddOrUpdateLock(lockDef);
+diff --git a/ServerTest/LockControlHandoffTest.cs b/ServerTest/LockControlHandoffTest.cs
+new file mode 100644
+index 00000000..c6179784
+--- /dev/null
++++ b/ServerTest/LockControlHandoffTest.cs
+@@ -0,0 +1,292 @@
++using Lidgren.Network;
++using LmpCommon.Locks;
++using LmpCommon.Message.Client;
++using LmpCommon.Message.Data.Lock;
++using LmpCommon.Message.Interface;
++using Microsoft.VisualStudio.TestTools.UnitTesting;
++using Server.Client;
++using Server.Context;
++using Server.Message;
++using Server.System;
++using System;
++using System.Collections.Concurrent;
++using System.Collections.Generic;
++using System.Linq;
++using System.Net;
++using System.Reflection;
++using System.Runtime.Serialization;
++
++namespace ServerTest
++{
++    // Actual server reader, lock store, outgoing queues and wire codec. No sockets or Unity.
++    [TestClass, DoNotParallelize]
++    public class LockControlHandoffTest
++    {
++        private static readonly Guid Pod = new Guid(1, 0, 0, new byte[8]);
++        private static readonly Guid Eva = new Guid(2, 0, 0, new byte[8]);
++        private ClientStructure actor;
++        private ClientStructure observer;
++        private LockStore actorView;
++        private LockStore observerView;
++        private readonly LockSystemMsgReader reader = new LockSystemMsgReader();
++        private readonly NetClient buffers = new NetClient(new NetPeerConfiguration("LockControlHandoffTest"));
++        public TestContext TestContext { get; set; }
++
++        [TestInitialize]
++        public void Setup()
++        {
++            Assert.AreEqual(0, ServerContext.Clients.Count, "Tests must own an isolated server context.");
++            foreach (var item in LockSystem.LockQuery.GetAllLocks().ToArray()) LockSystem.ReleaseLock(item);
++            actor = QueueOnlyClient("Pilot", 31001, 0);
++            observer = QueueOnlyClient("Witness", 31002, 7); // Locks are global, not subspace-scoped.
++            actorView = new LockStore();
++            observerView = new LockStore();
++            ServerContext.Clients.TryAdd(actor.Endpoint, actor);
++            ServerContext.Clients.TryAdd(observer.Endpoint, observer);
++        }
++
++        [TestCleanup]
++        public void Cleanup()
++        {
++            ServerContext.Clients.Clear();
++            foreach (var item in LockSystem.LockQuery.GetAllLocks().ToArray()) LockSystem.ReleaseLock(item);
++        }
++
++        [DataTestMethod]
++        [DataRow(false)]
++        [DataRow(true)]
++        public void ExplicitReleaseAndAcquireConvergeInEitherArrivalOrder(bool acquireFirst)
++        {
++            Seed(actor, Control("Pilot", Pod));
++            // The actual sender removes its old lock before its independent send tasks complete.
++            actorView.RemoveLock(Control("Pilot", Pod));
++            if (acquireFirst)
++            {
++                Acquire(actor, Control("Pilot", Eva));
++                Release(actor, Control("Pilot", Pod));
++            }
++            else
++            {
++                Release(actor, Control("Pilot", Pod));
++                Acquire(actor, Control("Pilot", Eva));
++            }
++            ApplyQueued(actor, actorView);
++            ApplyQueued(observer, observerView);
++            AssertOwner(Pod, null);
++            AssertOwner(Eva, "Pilot");
++        }
++
++        [TestMethod]
++        public void ImplicitControlReplacementBroadcastsReleaseToEveryClientBeforeAcquire()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Acquire(actor, Control("Pilot", Eva));
++            foreach (var pair in Views())
++            {
++                var messages = ApplyQueued(pair.Key, pair.Value);
++                Assert.AreEqual(2, messages.Count, "Both requester and other subspace observer need the implicit release.");
++                Assert.IsTrue(messages[0].Released);
++                Assert.AreEqual(Control("Pilot", Pod), messages[0].Lock);
++                Assert.IsTrue(messages[0].Result);
++                Assert.IsFalse(messages[1].Released);
++                Assert.AreEqual(Control("Pilot", Eva), messages[1].Lock);
++            }
++            AssertOwner(Pod, null);
++            AssertOwner(Eva, "Pilot");
++        }
++
++        [TestMethod]
++        public void ForcedAcquirePreservesPolicyAndPublishesOnlyPreviousOwnControlRelease()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Seed(observer, Control("Witness", Eva));
++            Acquire(actor, Control("Pilot", Eva), true);
++            foreach (var pair in Views())
++            {
++                var messages = ApplyQueued(pair.Key, pair.Value);
++                Assert.AreEqual(2, messages.Count);
++                Assert.AreEqual(Control("Pilot", Pod), messages[0].Lock);
++                Assert.IsTrue(messages[0].Released);
++                Assert.IsTrue(messages[1].Force);
++            }
++            AssertOwner(Pod, null);
++            AssertOwner(Eva, "Pilot");
++        }
++
++        [TestMethod]
++        public void RepeatedAcquireDoesNotInventARelease()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Acquire(actor, Control("Pilot", Pod));
++            foreach (var pair in Views())
++            {
++                var messages = ApplyQueued(pair.Key, pair.Value);
++                Assert.AreEqual(1, messages.Count);
++                Assert.IsFalse(messages[0].Released);
++            }
++            AssertOwner(Pod, "Pilot");
++        }
++
++        [TestMethod]
++        public void DeniedAcquireKeepsPreviousControlAndOnlyCorrectsRequester()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Seed(observer, Control("Witness", Eva));
++            Acquire(actor, Control("Pilot", Eva));
++            var correction = ApplyQueued(actor, actorView);
++            Assert.AreEqual(1, correction.Count);
++            Assert.IsFalse(correction[0].Released);
++            Assert.AreEqual(Control("Witness", Eva), correction[0].Lock);
++            Assert.AreEqual(0, ApplyQueued(observer, observerView).Count);
++            AssertOwner(Pod, "Pilot");
++            AssertOwner(Eva, "Witness");
++        }
++
++        [DataTestMethod]
++        [DataRow(LockType.Update)]
++        [DataRow(LockType.UnloadedUpdate)]
++        public void OtherVesselLockTypesDoNotReleaseControl(LockType type)
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Acquire(actor, new LockDefinition(type, "Pilot", Eva));
++            foreach (var pair in Views())
++            {
++                var messages = ApplyQueued(pair.Key, pair.Value);
++                Assert.AreEqual(1, messages.Count);
++                Assert.IsFalse(messages[0].Released);
++                Assert.AreEqual(type, messages[0].Lock.Type);
++            }
++            AssertOwner(Pod, "Pilot");
++        }
++
++        [TestMethod]
++        public void LateReleaseCannotRemoveNewOwnersControlOrBroadcastFalseSuccess()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Acquire(actor, Control("Pilot", Eva));
++            foreach (var pair in Views()) ApplyQueued(pair.Key, pair.Value);
++            Seed(observer, Control("Witness", Pod));
++            Release(actor, Control("Pilot", Pod));
++            var correction = ApplyQueued(actor, actorView);
++            Assert.AreEqual(1, correction.Count);
++            Assert.IsFalse(correction[0].Released);
++            Assert.AreEqual(Control("Witness", Pod), correction[0].Lock);
++            Assert.AreEqual(0, ApplyQueued(observer, observerView).Count);
++            AssertOwner(Pod, "Witness");
++            AssertOwner(Eva, "Pilot");
++        }
++
++        [TestMethod]
++        public void ReaderRejectsForgedPlayerWithoutBroadcast()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            Release(observer, Control("Pilot", Pod));
++            Acquire(observer, Control("Pilot", Eva), true);
++            Assert.AreEqual(0, ApplyQueued(actor, actorView).Count);
++            Assert.AreEqual(0, ApplyQueued(observer, observerView).Count);
++            AssertOwner(Pod, "Pilot");
++            AssertOwner(Eva, null);
++        }
++
++        [TestMethod]
++        public void ExplicitOwnedReleaseRetainsOriginalRelayPolicy()
++        {
++            Seed(actor, Control("Pilot", Pod));
++            actorView.RemoveLock(Control("Pilot", Pod));
++            Release(actor, Control("Pilot", Pod));
++            Assert.AreEqual(0, ApplyQueued(actor, actorView).Count, "Do not add unsolicited requester ACKs to explicit releases.");
++            var messages = ApplyQueued(observer, observerView);
++            Assert.AreEqual(1, messages.Count);
++            Assert.IsTrue(messages[0].Released && messages[0].Result);
++            AssertOwner(Pod, null);
++        }
++
++        private static LockDefinition Control(string player, Guid vessel) => new LockDefinition(LockType.Control, player, vessel);
++        private IEnumerable<KeyValuePair<ClientStructure, LockStore>> Views()
++        {
++            yield return new KeyValuePair<ClientStructure, LockStore>(actor, actorView);
++            yield return new KeyValuePair<ClientStructure, LockStore>(observer, observerView);
++        }
++        private void AssertOwner(Guid vessel, string owner)
++        {
++            Assert.AreEqual(owner, LockSystem.LockQuery.GetControlLockOwner(vessel), "Authoritative server owner");
++            Assert.AreEqual(owner, new LockQuery(actorView).GetControlLockOwner(vessel), "Requester decoded wire view");
++            Assert.AreEqual(owner, new LockQuery(observerView).GetControlLockOwner(vessel), "Observer decoded wire view");
++        }
++        private void Seed(ClientStructure client, LockDefinition value)
++        {
++            Acquire(client, value);
++            foreach (var pair in Views()) ApplyQueued(pair.Key, pair.Value);
++        }
++        private void Acquire(ClientStructure client, LockDefinition value, bool force = false)
++        {
++            var data = ServerContext.ClientMessageFactory.CreateNewMessageData<LockAcquireMsgData>();
++            data.Lock = value;
++            data.Force = force;
++            reader.HandleMessage(client, ServerContext.ClientMessageFactory.CreateNew<LockCliMsg>(data));
++        }
++        private void Release(ClientStructure client, LockDefinition value)
++        {
++            var data = ServerContext.ClientMessageFactory.CreateNewMessageData<LockReleaseMsgData>();
++            data.Lock = value;
++            reader.HandleMessage(client, ServerContext.ClientMessageFactory.CreateNew<LockCliMsg>(data));
++        }
++        private sealed class Envelope
++        {
++            public LockDefinition Lock;
++            public bool Released;
++            public bool Result;
++            public bool Force;
++        }
++        private List<Envelope> ApplyQueued(ClientStructure client, LockStore view)
++        {
++            var result = new List<Envelope>();
++            while (client.SendMessageQueue.TryDequeue(out var outgoing))
++            {
++                Assert.AreEqual(NetDeliveryMethod.ReliableOrdered, outgoing.NetDeliveryMethod);
++                Assert.AreEqual(14, outgoing.Channel);
++                var wire = buffers.CreateMessage(outgoing.GetMessageSize());
++                outgoing.Serialize(wire);
++                var bytes = wire.ReadBytes(wire.LengthBytes);
++                var factory = typeof(NetPeer).GetMethod("CreateIncomingMessage", BindingFlags.NonPublic | BindingFlags.Instance,
++                    null, new[] { typeof(NetIncomingMessageType), typeof(byte[]) }, null);
++                var received = (NetIncomingMessage)factory.Invoke(buffers, new object[] { NetIncomingMessageType.Data, bytes });
++                received.LengthBytes = bytes.Length;
++                var decoded = ServerContext.ServerMessageFactory.Deserialize(received, 0);
++                Envelope envelope;
++                if (decoded.Data is LockReleaseMsgData release)
++                {
++                    envelope = new Envelope { Lock = (LockDefinition)release.Lock.Clone(), Released = true, Result = release.LockResult };
++                    view.RemoveLock(envelope.Lock);
++                }
++                else
++                {
++                    Assert.IsInstanceOfType(decoded.Data, typeof(LockAcquireMsgData));
++                    var acquire = (LockAcquireMsgData)decoded.Data;
++                    envelope = new Envelope { Lock = (LockDefinition)acquire.Lock.Clone(), Force = acquire.Force };
++                    view.AddOrUpdateLock(envelope.Lock);
++                }
++                decoded.Recycle();
++                TestContext.WriteLine("{0}: {1} {2}; bytes={3}; channel=14", client.PlayerName,
++                    envelope.Released ? "release" : "acquire", envelope.Lock, bytes.Length);
++                result.Add(envelope);
++            }
++            return result;
++        }
++        private static ClientStructure QueueOnlyClient(string player, int port, int subspace)
++        {
++            // Bypass constructors solely to avoid live sender tasks and sockets. The queue and
++            // endpoint are real production types; all protocol/store methods above are unmodified.
++            var flags = BindingFlags.Instance | BindingFlags.NonPublic;
++            var connection = (NetConnection)FormatterServices.GetUninitializedObject(typeof(NetConnection));
++            typeof(NetConnection).GetField("m_remoteEndPoint", flags).SetValue(connection, new IPEndPoint(IPAddress.Loopback, port));
++            var client = (ClientStructure)FormatterServices.GetUninitializedObject(typeof(ClientStructure));
++            typeof(ClientStructure).GetField("<Connection>k__BackingField", flags).SetValue(client, connection);
++            typeof(ClientStructure).GetField("<SendMessageQueue>k__BackingField", flags)
++                .SetValue(client, new ConcurrentQueue<IServerMessageBase>());
++            client.PlayerName = player;
++            client.Subspace = subspace;
++            return client;
++        }
++    }
++}

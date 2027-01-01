@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360">
+<title>Guest minus solver time at matching steps, segment p95 in ms</title>
+<rect width="100%" height="100%" fill="#f3f6f9"/>
+<g font-family="sans-serif" font-size="15" fill="#172944">
+<text x="20" y="28" font-weight="bold">Projection interval · p95 in ms</text>
+<text x="20" y="54">Run / leg / phase</text>
+<text x="395" y="54">0</text>
+<path d="M400 60 V350" stroke="#516982"/>
+<text x="20" y="81">308/1/close</text>
+<rect x="400.00" y="66" width="213.25" height="19" fill="#087772"/>
+<text x="730" y="81" text-anchor="end">31.1626</text>
+<text x="20" y="115">308/1/away</text>
+<rect x="400.00" y="100" width="208.09" height="19" fill="#087772"/>
+<text x="730" y="115" text-anchor="end">30.4078</text>
+<text x="20" y="149">308/2/close</text>
+<rect x="400.00" y="134" width="206.57" height="19" fill="#087772"/>
+<text x="730" y="149" text-anchor="end">30.1855</text>
+<text x="20" y="183">308/2/away</text>
+<rect x="400.00" y="168" width="218.00" height="19" fill="#087772"/>
+<text x="730" y="183" text-anchor="end">31.8563</text>
+<text x="20" y="217">309/1/close</text>
+<rect x="400.00" y="202" width="183.33" height="19" fill="#087772"/>
+<text x="730" y="217" text-anchor="end">26.7898</text>
+<text x="20" y="251">309/1/away</text>
+<rect x="400.00" y="236" width="210.90" height="19" fill="#087772"/>
+<text x="730" y="251" text-anchor="end">30.8184</text>
+<text x="20" y="285">309/2/close</text>
+<rect x="400.00" y="270" width="207.51" height="19" fill="#087772"/>
+<text x="730" y="285" text-anchor="end">30.3238</text>
+<text x="20" y="319">309/2/away</text>
+<rect x="400.00" y="304" width="189.78" height="19" fill="#087772"/>
+<text x="730" y="319" text-anchor="end">27.7328</text>
+</g>
+</svg>

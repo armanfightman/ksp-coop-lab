@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.csv text eol=lf
+*.patch text eol=lf -whitespace
+*.cs text eol=lf
+*.py text eol=lf

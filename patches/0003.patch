@@ -1,0 +1,50 @@
+diff --git a/LmpClient/Systems/VesselCoupleSys/VesselCouple.cs b/LmpClient/Systems/VesselCoupleSys/VesselCouple.cs
+index 9bf7e9a0..162a87cc 100644
+--- a/LmpClient/Systems/VesselCoupleSys/VesselCouple.cs
++++ b/LmpClient/Systems/VesselCoupleSys/VesselCouple.cs
+@@ -36,11 +36,16 @@ public class VesselCouple
+ 
+         public bool ProcessCouple()
+         {
++            // Rejected updates must not activate cached vessels or remove the weak vessel.
++            if (!VesselCommon.DoVesselChecks(VesselId))
++                return false;
++
+             _activeVesselIsWeakVessel = FlightGlobals.ActiveVessel && FlightGlobals.ActiveVessel.id == CoupledVesselId;
+             _activeVesselIsDominantVessel = FlightGlobals.ActiveVessel && FlightGlobals.ActiveVessel.id == VesselId;
+ 
+             var coupleResult = ProcessCoupleInternal(VesselId, CoupledVesselId, PartFlightId, CoupledPartFlightId, Trigger);
+-            AfterCouplingEvent();
++            if (coupleResult)
++                AfterCouplingEvent();
+ 
+             if (!coupleResult)
+                 VesselRemoveSystem.Singleton.KillVessel(CoupledVesselId, false, "Killing coupled vessel during a undetected coupling");
+@@ -50,11 +55,16 @@ public bool ProcessCouple()
+ 
+         public static bool ProcessCouple(VesselCoupleMsgData msgData)
+         {
++            // Apply the same admission check to immediate and queued updates.
++            if (!VesselCommon.DoVesselChecks(msgData.VesselId))
++                return false;
++
+             _activeVesselIsWeakVessel = FlightGlobals.ActiveVessel && FlightGlobals.ActiveVessel.id == msgData.CoupledVesselId;
+             _activeVesselIsDominantVessel = FlightGlobals.ActiveVessel && FlightGlobals.ActiveVessel.id == msgData.VesselId;
+ 
+             var coupleResult = ProcessCoupleInternal(msgData.VesselId, msgData.CoupledVesselId, msgData.PartFlightId, msgData.CoupledPartFlightId, (CoupleTrigger)msgData.Trigger);
+-            AfterCouplingEvent();
++            if (coupleResult)
++                AfterCouplingEvent();
+ 
+             if (!coupleResult)
+                 VesselRemoveSystem.Singleton.KillVessel(msgData.CoupledVesselId, false, "Killing coupled vessel during a undetected coupling");
+@@ -64,9 +74,6 @@ public static bool ProcessCouple(VesselCoupleMsgData msgData)
+ 
+         private static bool ProcessCoupleInternal(Guid vesselId, Guid coupledVesselId, uint partFlightId, uint coupledPartFlightId, CoupleTrigger trigger)
+         {
+-            if (!VesselCommon.DoVesselChecks(vesselId))
+-                return false;
+-
+             //If the coupling is against our OWN vessel we must FORCE the loading
+             var forceLoad = FlightGlobals.ActiveVessel && (FlightGlobals.ActiveVessel.id == vesselId || FlightGlobals.ActiveVessel.id == coupledVesselId);
+ 

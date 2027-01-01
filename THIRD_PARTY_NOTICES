@@ -1,0 +1,16 @@
+Luna Multiplayer 0.29.2
+https://github.com/LunaMultiplayer/LunaMultiplayer/tree/60a2ed5dbfdddc08536a98b999c781e3c12b0649
+Copyright (c) 2016 Gabriel Vazquez
+MIT. Full notice and permission terms in licenses/LunaMultiplayer.txt.
+Both patch files include original source lines from the project above.
+The patches contain upstream context and modifications to coupling and lock replacement.
+See AUTHORS.md for prior work.
+
+The numeric fixtures are selected observations from lab experiments. They contain
+no game resources. The chart is rendered from these measurements without assets.
+
+No third-party executable, mod distribution, game content or runtime is bundled.
+Python and SQLite are provided by the user's environment. The optional regression
+runner relies on Git, the .NET SDK and the upstream project's own dependencies.
+Their licenses continue to apply separately to locally obtained software.
+The repository license grants no rights to KSP or Unity libraries or assets.
